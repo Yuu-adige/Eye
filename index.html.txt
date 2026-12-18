@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII Göz & Zambaklar</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<script>
+window.addEventListener('load', function () {
+  var RAMP = ' .:-=+*cxoaX#%&@';
+  var WORLD_W = 1000;
+  var WORLD_H = 700;
+  var FPS = 30;
+  var T = 0;
+
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function prog(start, dur) { return clamp((T - start) / dur, 0, 1); }
+  function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+  function easeInOut(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+  function smooth(a, b, t) { var x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
+  function rad(d) { return (d * Math.PI) / 180; }
+
+  function rgbOf(c) {
+    if (c[0] === '#') {
+      var n = parseInt(c.slice(1), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    var m = c.match(/\d+/g);
+    return [Number(m[0]), Number(m[1]), Number(m[2])];
+  }
+
+  function mix(a, b, t) {
+    var A = rgbOf(a), B = rgbOf(b);
+    return 'rgb(' + Math.round(lerp(A[0], B[0], t)) + ',' + Math.round(lerp(A[1], B[1], t)) + ',' + Math.round(lerp(A[2], B[2], t)) + ')';
+  }
+
+  function rng(seed) {
+    return function () {
+      seed |= 0;
+      seed = (seed + 0x6D2B79F5) | 0;
+      var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  var r = rng(42);
+  var cx = 500, cy = 350, ew = 410, eh = 215;
+
+  // İris lifleri
+  var fibers = [];
+  for (var i = 0; i < 160; i++) {
+    fibers.push({
+      ang: (i / 160) * Math.PI * 2 + (r() - 0.5) * 0.04,
+      len: 0.65 + r() * 0.35,
+      tone: r(),
+      w: 2 + r() * 3.5
+    });
+  }
+
+  // Üst kirpikler
+  var topLashes = [];
+  for (var j = 0; j < 44; j++) {
+    var u = j / 43;
+    topLashes.push({
+      u: u,
+      len: 55 + Math.sin(u * Math.PI) * 75 + (r() - 0.5) * 28,
+      curve: (u - 0.5) * 85 + (r() - 0.5) * 30,
+      w: 4 + r() * 4.5,
+      delay: u * 2.2
+    });
+  }
+
+  // Alt kirpikler
+  var botLashes = [];
+  for (var k = 0; k < 28; k++) {
+    var v = k / 27;
+    botLashes.push({
+      u: v,
+      len: 28 + Math.sin(v * Math.PI) * 42 + (r() - 0.5) * 18,
+      curve: (v - 0.5) * 55 + (r() - 0.5) * 20,
+      w: 3 + r() * 3.5,
+      delay: v * 1.8
+    });
+  }
+
+  // Gözün sol ve sağ beyaz kısımlarını tamamen dolduracak zambaklar (34 adet)
+  var eyeFlowers = [];
+  var flowerColors = [
+    { petal: '#f39ab2', edge: '#f9c3d2' },
+    { petal: '#f6f2ea', edge: '#ffffff' },
+    { petal: '#e88aa6', edge: '#fbd0de' },
+    { petal: '#f0b8c8', edge: '#fff0f5' }
+  ];
+
+  var leftCoords = [
+    [130, 365], [160, 330], [165, 395], [195, 295], [195, 360],
+    [195, 425], [228, 275], [230, 330], [230, 385], [230, 445],
+    [262, 255], [265, 305], [265, 360], [265, 415], [265, 465],
+    [295, 290], [295, 435]
+  ];
+
+  var rightCoords = [
+    [870, 360], [840, 325], [835, 392], [805, 292], [805, 358],
+    [805, 422], [772, 272], [770, 328], [770, 385], [770, 442],
+    [738, 255], [735, 305], [735, 360], [735, 415], [735, 465],
+    [705, 290], [705, 435]
+  ];
+
+  var allCoords = leftCoords.concat(rightCoords);
+  for (var f = 0; f < allCoords.length; f++) {
+    var col = flowerColors[f % flowerColors.length];
+    eyeFlowers.push({
+      x: allCoords[f][0] + (r() - 0.5) * 14,
+      y: allCoords[f][1] + (r() - 0.5) * 14,
+      len: 36 + r() * 24,
+      w: 8.5 + r() * 4.5,
+      rot: r() * 360,
+      start: 9.2 + (f % 17) * 0.22 + r() * 0.4,
+      petal: col.petal,
+      edge: col.edge
+    });
+  }
+
+  // Göz bebeğinin içindeki huzurlu manzara için çiçekler
+  var sceneFlowers = [];
+  var r2 = rng(108);
+  for (var sf = 0; sf < 26; sf++) {
+    var scol = flowerColors[sf % flowerColors.length];
+    sceneFlowers.push({
+      x: 40 + r2() * 920,
+      y: 475 + r2() * 205,
+      h: 40 + r2() * 75,
+      size: 14 + r2() * 16,
+      phase: r2() * Math.PI * 2,
+      start: 17.8 + r2() * 2.5,
+      petal: scol.petal,
+      edge: scol.edge
+    });
+  }
+
+  function eyePath(g, cx, cy, ew, eh) {
+    g.beginPath();
+    g.moveTo(cx - ew, cy + eh * 0.08);
+    g.bezierCurveTo(cx - ew * 0.45, cy - eh * 1.15, cx + ew * 0.55, cy - eh * 1.1, cx + ew, cy + eh * 0.05);
+    g.bezierCurveTo(cx + ew * 0.55, cy + eh * 1.05, cx - ew * 0.45, cy + eh * 1.05, cx - ew, cy + eh * 0.08);
+    g.closePath();
+  }
+
+  function drawTepal(g, L, W, color, edge, throat, open, curl) {
+    var rc = smooth(0.45, 1, open);
+    var tipX = L * (1 - 0.12 * rc);
+    var tipY = curl * W * 1.5 * rc;
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.bezierCurveTo(L * 0.3, -W * 0.85, L * 0.72, -W * 1.05 + tipY * 0.3, tipX, tipY);
+    g.bezierCurveTo(L * 0.72, W * 1.05 + tipY * 0.3, L * 0.3, W * 0.85, 0, 0);
+    var grad = g.createLinearGradient(0, 0, L, 0);
+    grad.addColorStop(0, throat);
+    grad.addColorStop(lerp(0.45, 0.22, open), color);
+    grad.addColorStop(1, edge);
+    g.fillStyle = grad;
+    g.fill();
+    g.strokeStyle = 'rgba(0,0,0,0.45)';
+    g.lineWidth = 2;
+    g.stroke();
+  }
+
+  function drawScleraFlowers(g) {
+    g.save();
+    for (var i = 0; i < eyeFlowers.length; i++) {
+      var fl = eyeFlowers[i];
+      var grow = easeOut(prog(fl.start, 1.5));
+      if (grow <= 0) continue;
+
+      var blush = smooth(0, 1, prog(fl.start + 0.7, 1.4));
+      var open = easeInOut(prog(fl.start + 1.3, 2.2));
+
+      var budCol = mix('#9cc63e', '#d99aa6', blush);
+      var col = mix(budCol, fl.petal, smooth(0.05, 0.45, open));
+      var edgeCol = mix(mix('#b4d860', '#d99aa6', blush), fl.edge, smooth(0.05, 0.45, open));
+      var throat = mix('#8fbf3a', '#c9dc78', open);
+
+      var L = fl.len * (0.35 + 0.65 * grow) * (1 + 0.28 * open);
+      var W = fl.w * (0.6 + 0.4 * grow) * (1 + 1.2 * open);
+      var sway = Math.sin(T * 1.6 + i * 0.8) * 0.06;
+
+      g.save();
+      g.translate(fl.x, fl.y);
+      g.rotate(rad(fl.rot) + sway);
+
+      g.fillStyle = '#5f9a34';
+      g.beginPath();
+      g.ellipse(0, 0, 5, 4, 0, 0, Math.PI * 2);
+      g.fill();
+
+      var order = [3, 1, -1, 2, -2, 0];
+      for (var t = 0; t < order.length; t++) {
+        var idx = order[t];
+        g.save();
+        g.rotate(rad(idx * 60) * open);
+        drawTepal(g, L, W, col, edgeCol, throat, open, idx === 0 ? 0.2 : (idx > 0 ? 1 : -1));
+        g.restore();
+      }
+
+      var st = smooth(0.55, 1, open);
+      if (st > 0) {
+        for (var s = 0; s < 5; s++) {
+          var a = rad(-24 + s * 12);
+          var sl = L * 0.68 * st;
+          g.strokeStyle = '#d6dca8';
+          g.lineWidth = 1.6;
+          g.beginPath();
+          g.moveTo(0, 0);
+          g.lineTo(Math.cos(a) * sl, Math.sin(a) * sl);
+          g.stroke();
+          g.fillStyle = '#4a1d10';
+          g.beginPath();
+          g.arc(Math.cos(a) * sl, Math.sin(a) * sl, 2.6, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+
+      g.restore();
+    }
+    g.restore();
+  }
+
+  function drawSkin(g, cx, cy, ew, eh) {
+    var p = easeInOut(prog(0, 2.6));
+    if (p <= 0) return;
+
+    g.save();
+    g.globalAlpha = p;
+
+    var sg = g.createRadialGradient(cx, cy, 80, cx, cy, 600);
+    sg.addColorStop(0, '#e3a884');
+    sg.addColorStop(0.55, '#d18e6a');
+    sg.addColorStop(1, '#8c543a');
+    g.fillStyle = sg;
+    g.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    g.strokeStyle = 'rgba(110, 52, 32, 0.55)';
+    g.lineWidth = 18;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(cx - ew * 1.05, cy - eh * 0.85);
+    g.quadraticCurveTo(cx, cy - eh * 1.65, cx + ew * 1.05, cy - eh * 0.85);
+    g.stroke();
+
+    g.strokeStyle = 'rgba(145, 78, 52, 0.4)';
+    g.lineWidth = 14;
+    g.beginPath();
+    g.moveTo(cx - ew * 0.9, cy + eh * 0.95);
+    g.quadraticCurveTo(cx, cy + eh * 1.55, cx + ew * 0.9, cy + eh * 0.95);
+    g.stroke();
+
+    g.restore();
+  }
+
+  function drawIrisAndPupil(g, cx, cy, ew, eh) {
+    var ip = easeOut(prog(3.2, 3.0));
+    if (ip <= 0) return;
+
+    var ir = 195 * ip;
+    var iy = cy + 18;
+
+    var ig = g.createRadialGradient(cx, iy, ir * 0.15, cx, iy, ir);
+    ig.addColorStop(0, '#c8b856');
+    ig.addColorStop(0.32, '#b0b868');
+    ig.addColorStop(0.58, '#6e948c');
+    ig.addColorStop(0.86, '#4d6f75');
+    ig.addColorStop(1, '#1b282b');
+    g.fillStyle = ig;
+    g.beginPath();
+    g.arc(cx, iy, ir, 0, Math.PI * 2);
+    g.fill();
+
+    for (var i = 0; i < fibers.length; i++) {
+      var f = fibers[i];
+      var fp = easeOut(prog(4.0 + (i / fibers.length) * 1.4, 1.4));
+      if (fp <= 0) continue;
+      var r1 = ir * 0.24;
+      var r2 = ir * f.len * fp;
+      g.strokeStyle = f.tone > 0.55 ? 'rgba(218, 205, 110, 0.55)' : 'rgba(65, 105, 112, 0.5)';
+      g.lineWidth = f.w;
+      g.beginPath();
+      g.moveTo(cx + Math.cos(f.ang) * r1, iy + Math.sin(f.ang) * r1);
+      g.lineTo(cx + Math.cos(f.ang) * r2, iy + Math.sin(f.ang) * r2);
+      g.stroke();
+    }
+
+    var pp = easeOut(prog(5.2, 1.6));
+    if (pp > 0) {
+      var pr = 56 * pp;
+      g.fillStyle = '#07090a';
+      g.beginPath();
+      g.arc(cx, iy, pr, 0, Math.PI * 2);
+      g.fill();
+
+      var sh = g.createLinearGradient(0, cy - eh, 0, iy - 15);
+      sh.addColorStop(0, 'rgba(12, 10, 10, 0.72)');
+      sh.addColorStop(1, 'rgba(12, 10, 10, 0)');
+      g.fillStyle = sh;
+      g.fillRect(cx - ew, cy - eh, ew * 2, eh * 1.1);
+
+      var hp = easeOut(prog(6.4, 1.2));
+      g.fillStyle = 'rgba(255, 255, 255, ' + (0.9 * hp) + ')';
+      g.beginPath();
+      g.ellipse(cx + 68, iy - 62, 18, 12, -0.4, 0, Math.PI * 2);
+      g.fill();
+      g.beginPath();
+      g.arc(cx + 95, iy - 38, 8, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  function drawEyeInside(g, cx, cy, ew, eh) {
+    var sp = easeOut(prog(1.8, 2.4));
+    if (sp <= 0) return;
+
+    g.save();
+    eyePath(g, cx, cy, ew, eh);
+    g.clip();
+
+    g.globalAlpha = sp;
+    var wg = g.createRadialGradient(cx, cy, 120, cx, cy, ew * 1.15);
+    wg.addColorStop(0, '#eee8e4');
+    wg.addColorStop(0.7, '#d8c7c2');
+    wg.addColorStop(1, '#a07870');
+    g.fillStyle = wg;
+    g.fillRect(cx - ew - 20, cy - eh - 20, ew * 2 + 40, eh * 2 + 40);
+
+    g.strokeStyle = 'rgba(190, 75, 75, 0.42)';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(cx - ew, cy + 15);
+    g.quadraticCurveTo(cx - ew + 70, cy - 5, cx - 195, cy + 20);
+    g.moveTo(cx - ew + 10, cy + 45);
+    g.quadraticCurveTo(cx - ew + 90, cy + 35, cx - 210, cy + 55);
+    g.stroke();
+
+    drawScleraFlowers(g);
+    drawIrisAndPupil(g, cx, cy, ew, eh);
+
+    g.strokeStyle = 'rgba(40, 18, 15, 0.75)';
+    g.lineWidth = 22;
+    eyePath(g, cx, cy, ew, eh);
+    g.stroke();
+
+    g.restore();
+
+    g.strokeStyle = 'rgba(235, 195, 178, 0.85)';
+    g.lineWidth = 10;
+    g.beginPath();
+    g.moveTo(cx - ew * 0.92, cy + eh * 0.25);
+    g.bezierCurveTo(cx - ew * 0.45, cy + eh * 1.05, cx + ew * 0.55, cy + eh * 1.05, cx + ew * 0.92, cy + eh * 0.2);
+    g.stroke();
+  }
+
+  function drawLashes(g, cx, cy, ew, eh) {
+    g.lineCap = 'round';
+    g.strokeStyle = '#120d0c';
+
+    for (var i = 0; i < topLashes.length; i++) {
+      var l = topLashes[i];
+      var p = easeOut(prog(6.4 + l.delay, 1.6));
+      if (p <= 0) continue;
+
+      var t = l.u;
+      var x = lerp(cx - ew * 0.94, cx + ew * 0.96, t);
+      var arch = Math.sin(t * Math.PI);
+      var y = cy + eh * 0.08 - arch * eh * 0.86;
+      var swayX = Math.sin(T * 1.2 + i * 0.3) * 2;
+
+      g.lineWidth = l.w;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.quadraticCurveTo(x + l.curve * 0.3 * p, y - l.len * 0.45 * p, x + (l.curve + swayX) * p, y - l.len * p);
+      g.stroke();
+    }
+
+    for (var j = 0; j < botLashes.length; j++) {
+      var b = botLashes[j];
+      var bp = easeOut(prog(7.2 + b.delay, 1.5));
+      if (bp <= 0) continue;
+
+      var bt = b.u;
+      var bx = lerp(cx - ew * 0.78, cx + ew * 0.86, bt);
+      var barch = Math.sin(bt * Math.PI);
+      var by = cy + eh * 0.14 + barch * eh * 0.72;
+
+      g.lineWidth = b.w;
+      g.beginPath();
+      g.moveTo(bx, by);
+      g.quadraticCurveTo(bx + b.curve * 0.35 * bp, by + b.len * 0.5 * bp, bx + b.curve * bp, by + b.len * bp);
+      g.stroke();
+    }
+  }
+
+  // Göz bebeğinin içindeki huzurlu dağlar, çiçekler ve gökyüzü sahnesi
+  function drawPeacefulWorld(g, alpha) {
+    if (alpha <= 0) return;
+
+    g.save();
+    g.globalAlpha = alpha;
+
+    // Gökyüzü (yumuşak gün batımı / alacakaranlık geçişi)
+    var sky = g.createLinearGradient(0, 0, 0, 480);
+    sky.addColorStop(0, '#1e3252');
+    sky.addColorStop(0.45, '#5e6b91');
+    sky.addColorStop(0.8, '#e0a594');
+    sky.addColorStop(1, '#f7d9b5');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    // Güneş / Ay ışıltısı
+    var sunGrad = g.createRadialGradient(500, 320, 15, 500, 320, 190);
+    sunGrad.addColorStop(0, '#fff7dc');
+    sunGrad.addColorStop(0.3, 'rgba(255, 224, 175, 0.7)');
+    sunGrad.addColorStop(1, 'rgba(255, 224, 175, 0)');
+    g.fillStyle = sunGrad;
+    g.beginPath();
+    g.arc(500, 320, 190, 0, Math.PI * 2);
+    g.fill();
+
+    // Uzak dağ sırası
+    g.fillStyle = '#3d4f6b';
+    g.beginPath();
+    g.moveTo(0, 470);
+    g.lineTo(130, 310);
+    g.lineTo(270, 390);
+    g.lineTo(430, 260);
+    g.lineTo(590, 370);
+    g.lineTo(760, 280);
+    g.lineTo(900, 360);
+    g.lineTo(1000, 300);
+    g.lineTo(1000, 700);
+    g.lineTo(0, 700);
+    g.closePath();
+    g.fill();
+
+    // Orta dağ sırası
+    g.fillStyle = '#284540';
+    g.beginPath();
+    g.moveTo(0, 500);
+    g.lineTo(180, 365);
+    g.lineTo(350, 445);
+    g.lineTo(530, 330);
+    g.lineTo(710, 440);
+    g.lineTo(880, 355);
+    g.lineTo(1000, 430);
+    g.lineTo(1000, 700);
+    g.lineTo(0, 700);
+    g.closePath();
+    g.fill();
+
+    // Huzurlu çayır / tepe
+    var meadow = g.createLinearGradient(0, 450, 0, 700);
+    meadow.addColorStop(0, '#3a7a42');
+    meadow.addColorStop(1, '#1a4222');
+    g.fillStyle = meadow;
+    g.beginPath();
+    g.moveTo(0, 485);
+    g.quadraticCurveTo(280, 440, 520, 485);
+    g.quadraticCurveTo(780, 520, 1000, 465);
+    g.lineTo(1000, 700);
+    g.lineTo(0, 700);
+    g.closePath();
+    g.fill();
+
+    // Çayırdaki sallanan çiçekler
+    for (var i = 0; i < sceneFlowers.length; i++) {
+      var fl = sceneFlowers[i];
+      var p = easeOut(prog(fl.start, 1.8));
+      if (p <= 0) continue;
+
+      var sw = Math.sin(T * 1.4 + fl.phase) * 8;
+      var bx = fl.x;
+      var by = fl.y;
+      var tx = bx + sw;
+      var ty = by - fl.h * p;
+
+      g.strokeStyle = '#5da642';
+      g.lineWidth = 4;
+      g.beginPath();
+      g.moveTo(bx, by);
+      g.quadraticCurveTo(bx + sw * 0.4, lerp(by, ty, 0.5), tx, ty);
+      g.stroke();
+
+      g.save();
+      g.translate(tx, ty);
+      g.rotate(sw * 0.02);
+      var r = fl.size * p;
+      for (var k = 0; k < 6; k++) {
+        g.save();
+        g.rotate((k * Math.PI) / 3);
+        g.fillStyle = fl.petal;
+        g.beginPath();
+        g.ellipse(r * 0.5, 0, r * 0.5, r * 0.28, 0, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      }
+      g.fillStyle = '#ffe57f';
+      g.beginPath();
+      g.arc(0, 0, r * 0.22, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+
+    g.restore();
+  }
+
+  var screen = document.getElementById('screen');
+  var sctx = screen.getContext('2d');
+  var off = document.createElement('canvas');
+  var octx = off.getContext('2d');
+  var cols = 0, rows = 0, cellW = 0, cellH = 0, fontSize = 0, dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var w = window.innerWidth || document.documentElement.clientWidth || 360;
+    var h = window.innerHeight || document.documentElement.clientHeight || 640;
+    fontSize = clamp(Math.floor(Math.min(w / 120, h / 85)), 5, 10);
+    sctx.font = 'bold ' + fontSize + 'px monospace';
+    cellW = sctx.measureText('M').width || fontSize * 0.6;
+    cellH = fontSize;
+    screen.width = Math.floor(w * dpr);
+    screen.height = Math.floor(h * dpr);
+    cols = Math.max(10, Math.ceil(w / cellW));
+    rows = Math.max(10, Math.ceil(h / cellH));
+    off.width = cols;
+    off.height = rows;
+  }
+
+  function render() {
+    var aspect = cellH / cellW;
+    var sx = Math.min(cols / WORLD_W, (rows * aspect) / WORLD_H) * 0.96;
+    var baseTx = (cols - WORLD_W * sx) / 2;
+    var baseTy = (rows - (WORLD_H * sx) / aspect) / 2;
+
+    // 15. saniyeden sonra göz bebeğine doğru zoom
+    var zoomP = easeInOut(prog(15.0, 3.2));
+    var zoomScale = 1 + Math.pow(zoomP, 2.2) * 14;
+    var worldAlpha = smooth(16.4, 18.6, T);
+
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.fillStyle = '#000';
+    octx.fillRect(0, 0, cols, rows);
+
+    if (zoomP < 1) {
+      octx.save();
+      octx.setTransform(sx, 0, 0, sx / aspect, baseTx, baseTy);
+      // Göz bebeği merkezi (500, 368) etrafında zoom
+      octx.translate(cx, cy + 18);
+      octx.scale(zoomScale, zoomScale);
+      octx.translate(-cx, -(cy + 18));
+
+      drawSkin(octx, cx, cy, ew, eh);
+      drawEyeInside(octx, cx, cy, ew, eh);
+      drawLashes(octx, cx, cy, ew, eh);
+      octx.restore();
+    }
+
+    if (worldAlpha > 0) {
+      octx.setTransform(sx, 0, 0, sx / aspect, baseTx, baseTy);
+      drawPeacefulWorld(octx, worldAlpha);
+    }
+
+    var data = octx.getImageData(0, 0, cols, rows).data;
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sctx.fillStyle = '#000';
+    sctx.fillRect(0, 0, screen.width, screen.height);
+
+    var blurPx = Math.max(1, Math.round(cellH * 0.3));
+    sctx.save();
+    sctx.globalAlpha = 0.32;
+    sctx.filter = 'blur(' + blurPx + 'px)';
+    sctx.imageSmoothingEnabled = true;
+    sctx.drawImage(off, 0, 0, cols * cellW, rows * cellH);
+    sctx.restore();
+
+    sctx.textBaseline = 'top';
+    sctx.font = 'bold ' + fontSize + 'px monospace';
+
+    var n = RAMP.length - 1;
+    var flick = Math.floor(T * 6);
+    for (var y = 0; y < rows; y++) {
+      for (var x = 0; x < cols; x++) {
+        var i = (y * cols + x) * 4;
+        var r0 = data[i], g0 = data[i + 1], b0 = data[i + 2];
+        var m = Math.max(r0, g0, b0);
+        if (m < 14) continue;
+
+        var v = m / 255;
+        var h = ((x * 73856093) ^ (y * 19349663) ^ (flick * 83492791)) >>> 0;
+        var j = h % 9 === 0 ? (h & 8 ? 1 : -1) : 0;
+        var idx = clamp(Math.round(Math.pow(v, 0.65) * n) + j, 1, n);
+        var k = Math.min(1.35, (50 + 215 * v) / m);
+
+        var cr = Math.min(255, (r0 * k) | 0);
+        var cg = Math.min(255, (g0 * k) | 0);
+        var cb = Math.min(255, (b0 * k) | 0);
+
+        sctx.fillStyle = 'rgb(' + cr + ',' + cg + ',' + cb + ')';
+        sctx.fillText(RAMP[idx], x * cellW, y * cellH);
+      }
+    }
+
+    // Yazı geçişleri (Üstte net ve okunaklı parlayan yazı)
+    var w = screen.width / dpr;
+    var h = screen.height / dpr;
+    var tSize = clamp(Math.floor(w / 18), 22, 52);
+
+    // 1. Yazı: Уинэ тук ин дунай (19.5 - 24.5 sn arası görünür, sonra silinir)
+    var a1 = smooth(19.5, 21.0, T) * (1 - smooth(23.5, 25.0, T));
+    if (a1 > 0.01) {
+      sctx.save();
+      sctx.globalAlpha = a1;
+      sctx.font = 'bold ' + tSize + 'px Georgia, serif';
+      sctx.textAlign = 'center';
+      sctx.textBaseline = 'middle';
+      sctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+      sctx.shadowBlur = 16;
+      sctx.fillStyle = '#fff8e7';
+      sctx.fillText('Уинэ тук ин дунай', w / 2, h * 0.42);
+      sctx.restore();
+    }
+
+    // 2. Yazı: Oel ngati kameie (25.5 sn'den sonra belirir ve kalır)
+    var a2 = smooth(25.5, 27.2, T);
+    if (a2 > 0.01) {
+      sctx.save();
+      sctx.globalAlpha = a2;
+      sctx.font = 'italic bold ' + tSize + 'px Georgia, serif';
+      sctx.textAlign = 'center';
+      sctx.textBaseline = 'middle';
+      sctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+      sctx.shadowBlur = 16;
+      sctx.fillStyle = '#e8f7ff';
+      sctx.fillText('Oel ngati kameie', w / 2, h * 0.42);
+      sctx.restore();
+    }
+  }
+
+  var t0 = performance.now();
+  var last = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (now - last < 1000 / FPS) return;
+    last = now;
+    T = (now - t0) / 1000;
+    render();
+  }
+
+  window.addEventListener('resize', resize);
+  screen.addEventListener('click', function () { t0 = performance.now(); });
+  resize();
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
